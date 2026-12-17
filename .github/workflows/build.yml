@@ -1,0 +1,29 @@
+name: Build SlidePort
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build IPA
+        run: |
+          set -eo pipefail
+          unzip -q SlidePort-source.zip
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          bash -x SlidePort/Build-SlidePort.command
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlidePort
+          path: SlidePort/SlidePort.ipa
+          if-no-files-found: error
+          retention-days: 3
