@@ -137,7 +137,9 @@
         settings.statusBarDisabled = !self.isNativeWindow;
         //settings.previewMaximumSize =
         //settings.deviceOrientationEventsEnabled = YES;
-        if(!self.usesHostingControllerAPI) {
+        // SlidePort 2026-12-19: supply window geometry on first presentation,
+        // before the guest has a superview from which to inherit safe areas.
+        if (!SPUseWindowInsets(self.view, settings) && !self.usesHostingControllerAPI) {
             settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
         }
     };

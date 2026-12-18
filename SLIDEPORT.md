@@ -1,12 +1,31 @@
 # SlidePort 原生容器開發版
 
-2026-12-18 小白點版。移除舊版底部橫條與長按關閉手勢。此份為尚未通過 Xcode 編譯或實機驗證的原始碼。這是 LiveContainer 的衍生版本，保留原生主程式和 LiveProcess，不需要另裝原版。此專案不包含登入資料、裝置簽章或第三方 App。未驗證 iOS 27.2.1、Pinterest、Pokémon GO。
+2026-12-19 IG 頂端避讓與圓形齒輪版。主畫面圖示使用使用者提供的黑底白色圓形齒輪圖，容器內各 App 的圖示和捷徑維持原樣。此更新尚未經 Xcode 編譯及實機驗證。這是 LiveContainer 的衍生版本，保留原生主程式和 LiveProcess，不需要另裝原版。此專案不包含登入資料、裝置簽章或第三方 App。未驗證 iOS 27.2.1、Pinterest、Pokémon GO。
 
 ## 建置
 
-在 Mac 使用完整 Xcode，原專案工作流程指定 27.2。於此資料夾執行 `bash Build-SlidePort.command`。需能連線下載 Swift 套件。成功時會在這個資料夾產生 SlidePort.ipa，該檔仍需由安裝工具重新簽署。請保留 LiveProcess 擴充功能。
+### 用 iPhone 更新現有的 ShamusCheng/SlidePort 儲存庫
 
-另一個選項是把解壓後的專案放到自己的 GitHub 儲存庫根目錄，保留隱藏的 .github 資料夾與 litehook 原始碼。於 Actions 手動執行 Build SlidePort。macOS 執行器必須有 Xcode 27.2，若無則不會產出 IPA。請先確認帳戶可用的免費額度。本版移除上游的自動發行流程，僅手動建置，不自動發布。不要上傳憑證、個人 IPA 或登入資料。
+1. 將外層 ZIP 命名為 `SlidePort-source.zip`，直接覆蓋儲存庫根目錄的同名檔案。不要重新壓縮、不要上傳憑證或個人 IPA。如果儲存庫需要 PR，先合併至 main。
+2. 到 https://github.com/ShamusCheng/SlidePort/actions/workflows/build.yml ，在 main 手動執行 Run workflow。這個工作流程使用 macos-26，優先使用已安裝的 Xcode 27.2，否則沿用預設 Xcode。根目錄的另一個工作流程 slideport.yml 會讀另一份原始碼。
+3. 建置成功後，從 Artifacts 下載 SlidePort，在「檔案」解壓縮，使用原本的簽署帳號重新簽署及覆蓋安裝 SlidePort.ipa，保留 LiveProcess 擴充功能。先備份重要資料，保留原有安裝。
+4. 如果日後改用獨立原始碼儲存庫，可將本壓縮檔內的 SlidePort 資料夾內容放到該儲存庫根目錄，保留隱藏的 .github、授權與 litehook。內附的 slideport.yml 用 macos-26 預設 Xcode 執行 bash Build-SlidePort.command，不固定 Xcode 版本。建置需要能下載 Swift 套件，請確認免費額度。
+
+## iPhone 顯示方式
+
+所有多工 App 和分身預設使用「原生適配」。辨識到 Instagram 時，這個選項會顯示為「IG 適配」。在小白點選單點「顯示」，可單獨選取「頂部留白」或「全螢幕」，也可以隨時切回「原生適配」。上一版三種模式中手動選擇的設定會保留。更早版本的留白開關不再決定預設值。
+
+- IG 適配直接把 IG 的畫面和觸控區移到狀態列下方，底端固定在原位置。頂部使用接近 IG 首頁的深色或白色，跟隨系統外觀。這會減少內容高度，限動與 Reels 也會受到影響。若 IG 外觀和系統不同，頂端可能有色差。若重新命名的分身無法辨識，可選「頂部留白」。
+- 其他 App 的原生適配保留全畫面尺寸，把目前視窗的四邊安全區交給 App 排版。背景可延伸到動態島周圍。狀態列、頂部按鈕和底部導覽列的實際位置仍由 App 與 iOS 決定。
+- 頂部留白由 SlidePort 直接縮短 App 高度，保留黑色頂部空間。如果 App 忽略安全區，使用這個選項。
+- 全螢幕沿用上一版關閉留白時的行為。
+
+### iPhone 17 Pro 驗收
+
+1. 開啟兩個未設定過的 App，確認都顯示「原生適配」。將其中一個改成「頂部留白」，確認另一個不變。開啟 IG 後，點小白點確認「顯示：IG 適配」。若曾手動選擇別的模式，請切回「IG 適配」。在 IG 首頁測試左上角新增、右上角通知，切換淺色與深色外觀。畫面頂部不應有 SlidePort 額外增加的黑帶。
+2. 測試底部導覽、Reels、限時動態、私訊鍵盤與返回操作。部分 App 會自行隱藏狀態列或讓內容延伸到螢幕邊緣。
+3. 使用支援橫向的 App 旋轉後切回 IG，確認四邊和底部沒有被裁掉。若改變顯示縮放，重新打開容器測試。
+4. 分別切換三個模式，重啟 App、從主畫面捷徑進入，確認偏好跟隨對應的分身。若切換後沒有重新排版，儲存內容後關閉該 App 再開啟。
 
 ## 使用與驗收
 
