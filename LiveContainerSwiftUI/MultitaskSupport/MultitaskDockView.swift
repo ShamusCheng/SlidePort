@@ -629,6 +629,8 @@ class AppInfoProvider {
         view.alpha = 1
         view.isHidden = false
         view.frame = host.bounds
+        // SlidePort: another page may have been visible during rotation.
+        view.setNeedsLayout()
         view.layoutIfNeeded()
     }
 

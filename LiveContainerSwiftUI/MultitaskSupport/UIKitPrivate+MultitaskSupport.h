@@ -326,3 +326,8 @@ API_AVAILABLE(ios(17.4)) // 17.0
 // Not really private ones
 UIEdgeInsets LCUIEdgeInsetsRotateToOrientation(UIEdgeInsets insets, UIInterfaceOrientation orientation);
 void UIKitFixesInit(void);
+
+
+// SlidePort 2026-12-19: display layout only for opted-in, full-screen pages.
+void SPEnableWindowInsets(UIView *host, BOOL enabled);
+BOOL SPUseWindowInsets(UIView *host, UIMutableApplicationSceneSettings *settings);

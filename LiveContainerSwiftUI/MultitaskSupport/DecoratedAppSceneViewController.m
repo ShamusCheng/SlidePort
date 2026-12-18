@@ -1,4 +1,4 @@
-// SlidePort modification, 2026-12-17. See SLIDEPORT.md.
+// SlidePort modification, 2026-12-19. Per-container display modes. See SLIDEPORT.md.
 #import "DecoratedAppSceneViewController.h"
 #import "ResizeHandleView.h"
 #import "LiveContainerSwiftUI-Swift.h"
@@ -8,9 +8,32 @@
 #import "VirtualWindowsHostView.h"
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
+#import "LCSharedUtils.h"
+
+typedef enum {
+    SPDisplayNative = 0,
+    SPDisplayReserved = 1,
+    SPDisplayClassic = 2
+} SPDisplayMode;
+
+// Keep the full host, including the system status bar. Only the actual
+// guest viewport and its hit-test area start below the protected edge.
+static CGFloat SPProtectedTop(CGFloat height, CGFloat windowTop, CGFloat viewTop,
+                              CGFloat statusHeight, BOOL portrait) {
+    CGFloat top = MAX(windowTop, viewTop);
+    if (portrait) top = MAX(top, statusHeight);
+    return MIN(MAX(0, top), MAX(0, height - 1));
+}
 
 @interface DecoratedAppSceneViewController()
-@property(nonatomic) NSArray* activatedVerticalConstraints;
+@property(nonatomic) BOOL spInstagram;
+@property(nonatomic) SPDisplayMode spDisplayMode;
+@property(nonatomic) BOOL spInsetsQueued;
+@property(nonatomic) BOOL spSentInsets;
+@property(nonatomic) UIEdgeInsets spLastEdges;
+@property(nonatomic) CGSize spLastSize;
+@property(nonatomic) UIInterfaceOrientation spLastOrientation;
+@property(nonatomic,strong) NSLayoutConstraint *spSceneTop;
 @property(nonatomic) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic,strong) UIButton *spDot;
@@ -20,7 +43,6 @@
 @property(nonatomic) CGRect originalFrame;
 @property(nonatomic) UIBarButtonItem *maximizeButton;
 @property(nonatomic) bool isAppTerminationRequested;
-@property(nonatomic) CGFloat spAppliedTopReserve;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -35,6 +57,9 @@
     _isMaximized = YES;
     _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
     self.title = windowName;
+    self.spInstagram = [self spIsInstagramTitle:windowName bundle:bundleId];
+    self.spDisplayMode = [self spReadMode];
+    SPEnableWindowInsets(self.appSceneVC.view, [self spUsesGuestInsets]);
     self.view.frame = self.view.superview.bounds;
     [self setupDecoratedView];
     
@@ -84,25 +109,128 @@
                                    CGRectGetMinY(rect) + MIN(1, MAX(0, y))*rect.size.height);
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    [self spPositionDot];
+// A page can be created before its UIWindow has final insets. Store a
+// preference per container, never a fixed height from a previous orientation.
+- (NSString *)spInsetKey {
+    NSString *identifier = self.dataUUID.length ? self.dataUUID : self.appSceneVC.bundleId;
+    return identifier.length ? [@"SPReserveTopInset." stringByAppendingString:identifier] : @"SPReserveTopInset";
 }
 
-/// 全螢幕時預留頂部（動態島/瀏海）高度，App 畫面從動態島下方開始，避免頂部按鈕被蓋住或點不到。
-/// 可用 defaults write SPReserveTopInset -bool NO 關閉。橫向時頂部本來就是 0。
+- (NSString *)spModeKey {
+    return [@"SPDisplayMode." stringByAppendingString:[self spInsetKey]];
+}
+
+- (SPDisplayMode)spReadMode {
+    // A choice made in the three-mode menu belongs to this container.
+    // The older boolean and the app name no longer determine the default.
+    NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:[self spModeKey]];
+    if ([saved isKindOfClass:NSNumber.class] &&
+        saved.integerValue >= 0 && saved.integerValue <= SPDisplayClassic) {
+        return (SPDisplayMode)saved.integerValue;
+    }
+    return SPDisplayNative;
+}
+
+- (BOOL)spIsInstagramTitle:(NSString *)title bundle:(NSString *)identifier {
+    if ([title localizedCaseInsensitiveContainsString:@"instagram"] ||
+        [title.lowercaseString isEqualToString:@"ig"] ||
+        [identifier localizedCaseInsensitiveContainsString:@"instagram"]) return YES;
+    // The launch identifier can be a UUID-based .app directory for a clone.
+    if (!identifier.length) return NO;
+    bool shared = false;
+    NSBundle *guest = [LCSharedUtils findBundleWithBundleId:identifier isSharedAppOut:&shared];
+    return [guest.bundleIdentifier.lowercaseString hasPrefix:@"com.burbn.instagram"] ||
+           [[guest objectForInfoDictionaryKey:@"CFBundleExecutable"] isEqual:@"Instagram"];
+}
+
+- (BOOL)spUsesGuestInsets {
+    return self.spDisplayMode == SPDisplayNative && !self.spInstagram;
+}
+
+- (BOOL)spReservesTop {
+    return self.spDisplayMode == SPDisplayReserved ||
+           (self.spInstagram && self.spDisplayMode == SPDisplayNative);
+}
+
+- (void)spUpdateHeaderColor {
+    if (self.spInstagram && self.spDisplayMode == SPDisplayNative) {
+        // Match the supplied dark feed header, or use white in light mode.
+        self.view.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+            if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                return [UIColor colorWithRed:12.0/255.0 green:16.0/255.0 blue:19.0/255.0 alpha:1.0];
+            }
+            return UIColor.whiteColor;
+        }];
+    } else {
+        self.view.backgroundColor = UIColor.blackColor;
+    }
+}
+
+// The modern hosting API may keep only the frame from a temporary settings
+// copy. Send changes to the presented scene after layout, once per geometry.
+- (void)spScheduleWindowInsets {
+    if (self.spInsetsQueued || ![self spUsesGuestInsets] || !self.isMaximized) return;
+    self.spInsetsQueued = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DecoratedAppSceneViewController *owner = weakSelf;
+        if (!owner) return;
+        owner.spInsetsQueued = NO;
+        AppSceneViewController *vc = owner.appSceneVC;
+        UIWindow *window = owner.view.window;
+        FBScene *scene = vc.presenter.scene;
+        if (!scene || !window || !owner.isMaximized || ![owner spUsesGuestInsets] ||
+            owner.view.hidden || vc.shouldIgnoreSceneUpdates || vc.contentView.superview != vc.view) return;
+        UIEdgeInsets edges = window.safeAreaInsets;
+        CGSize size = window.bounds.size;
+        UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+        if (owner.spSentInsets && UIEdgeInsetsEqualToEdgeInsets(edges, owner.spLastEdges) &&
+            CGSizeEqualToSize(size, owner.spLastSize) && orientation == owner.spLastOrientation) return;
+        if (![scene respondsToSelector:@selector(updateSettingsWithBlock:)]) return;
+        owner.spSentInsets = YES;
+        owner.spLastEdges = edges;
+        owner.spLastSize = size;
+        owner.spLastOrientation = orientation;
+        [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            SPUseWindowInsets(vc.view, settings);
+        }];
+    });
+}
+
 - (CGFloat)spTopReserve {
-    if([NSUserDefaults.standardUserDefaults objectForKey:@"SPReserveTopInset"] &&
-       ![NSUserDefaults.standardUserDefaults boolForKey:@"SPReserveTopInset"]) return 0;
-    if(!(_isMaximized && self.navigationBar.hidden)) return 0;
-    return self.view.window.safeAreaInsets.top;
+    if (!self.isMaximized || !self.navigationBar.hidden || ![self spReservesTop]) return 0;
+    UIWindow *window = self.view.window;
+    UIWindowScene *scene = window.windowScene;
+    BOOL portrait = self.view.bounds.size.height >= self.view.bounds.size.width;
+    CGFloat bar = scene.statusBarManager.statusBarFrame.size.height;
+    return SPProtectedTop(self.view.bounds.size.height, window.safeAreaInsets.top,
+                          self.view.safeAreaInsets.top, bar, portrait);
+}
+
+- (void)spRefreshInset {
+    if (!self.spSceneTop) return;
+    CGFloat top = [self spTopReserve];
+    if (self.spSceneTop.constant == top) return;
+    self.appSceneVC.shouldSkipDebounceOnce = YES;
+    self.spSceneTop.constant = top;
+    [self.view setNeedsLayout];
 }
 
 - (void)viewSafeAreaInsetsDidChange {
     [super viewSafeAreaInsetsDidChange];
-    if(fabs([self spTopReserve] - _spAppliedTopReserve) > 0.5) {
-        [self updateVerticalConstraints];
-    }
+    [self spRefreshInset];
+    [self spScheduleWindowInsets];
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self spRefreshInset];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self spPositionDot];
+    [self spScheduleWindowInsets];
 }
 
 - (void)spDrag:(UIPanGestureRecognizer *)pan {
@@ -131,6 +259,57 @@
                      animations:^{ [self spPositionDot]; } completion:nil];
 }
 
+- (NSArray<NSString *> *)spModeTitles {
+    if (self.spInstagram) return @[@"IG 適配", @"頂部留白", @"全螢幕"];
+    return @[@"原生適配", @"頂部留白", @"全螢幕"];
+}
+
+- (void)spSelectMode:(SPDisplayMode)mode {
+    if (mode == self.spDisplayMode) return;
+    self.spDisplayMode = mode;
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:[self spModeKey]];
+    self.spSentInsets = NO;
+    AppSceneViewController *vc = self.appSceneVC;
+    [self spUpdateHeaderColor];
+    SPEnableWindowInsets(vc.view, [self spUsesGuestInsets]);
+    [self updateVerticalConstraints];
+    [vc.view setNeedsLayout];
+    [vc.view layoutIfNeeded];
+    if ([self spUsesGuestInsets]) {
+        [self spScheduleWindowInsets];
+    } else if (!vc.shouldIgnoreSceneUpdates && vc.contentView.superview == vc.view &&
+               [vc.presenter.scene respondsToSelector:@selector(updateSettingsWithBlock:)]) {
+        // Restore previous inset handling even if the frame did not change.
+        [vc.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            [self updateMaximizedSafeAreaWithSettings:settings];
+            if (@available(iOS 19.0, *)) {
+                if ([settings respondsToSelector:@selector(setSafeAreaEdgeInsets:)])
+                    settings.safeAreaEdgeInsets = settings.peripheryInsets;
+            }
+        }];
+    }
+}
+
+- (void)spShowModes {
+    NSString *detail = self.spInstagram
+        ? @"IG 適配把畫面移到狀態列下方，頂端顏色跟隨系統外觀。頂部留白固定使用黑色。全螢幕可能遮住按鈕。"
+        : @"原生適配讓 App 依照手機安全區排版。按鈕被遮住時可選頂部留白。全螢幕沿用舊版不留白的方式。只影響目前的 App 或分身。";
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"顯示方式"
+        message:detail
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSString *> *titles = [self spModeTitles];
+    for (NSInteger i = 0; i < titles.count; i++) {
+        SPDisplayMode mode = (SPDisplayMode)i;
+        NSString *label = mode == self.spDisplayMode ? [@"✓ " stringByAppendingString:titles[i]] : titles[i];
+        [menu addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [weakSelf spSelectMode:mode];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
 - (void)spOpenMenu {
     if (self.spMenu || self.spDragging || self.presentedViewController) return;
     UIControl *overlay = [[UIControl alloc] init];
@@ -148,13 +327,19 @@
     panel.layer.cornerRadius = 23;
     panel.clipsToBounds = YES;
     [overlay addSubview:panel];
-    NSArray<NSString *> *titles = @[@"上一個 App", @"下一個 App", @"回到列表", @"關閉目前 App", @"取消"];
-    NSArray<NSString *> *icons = @[@"chevron.up", @"chevron.down", @"square.grid.2x2", @"xmark.circle", @"chevron.backward"];
+    NSString *insetTitle = [@"顯示：" stringByAppendingString:[self spModeTitles][self.spDisplayMode]];
+    NSString *insetIcon = @"rectangle.inset.filled";
+    NSArray<NSString *> *titles = @[@"上一個 App", @"下一個 App", @"回到列表", insetTitle, @"關閉目前 App", @"取消"];
+    NSArray<NSString *> *icons = @[@"chevron.up", @"chevron.down", @"square.grid.2x2", insetIcon, @"xmark.circle", @"chevron.backward"];
     for (NSInteger i=0; i<titles.count; i++) {
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
         button.tag = i;
         button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-        button.tintColor = i == 3 ? UIColor.systemRedColor : UIColor.whiteColor;
+        button.tintColor = i == 4 ? UIColor.systemRedColor : UIColor.whiteColor;
+        if (i == 3) {
+            button.accessibilityHint = @"選擇這個 App 的顯示方式";
+            button.tintColor = UIColor.systemMintColor;
+        }
         [button setTitleColor:button.tintColor forState:UIControlStateNormal];
         [button setTitle:[@"  " stringByAppendingString:titles[i]] forState:UIControlStateNormal];
         [button setImage:[UIImage systemImageNamed:icons[i]] forState:UIControlStateNormal];
@@ -162,6 +347,8 @@
         [panel addArrangedSubview:button];
     }
     UILayoutGuide *guide = overlay.safeAreaLayoutGuide;
+    NSLayoutConstraint *preferredHeight = [panel.heightAnchor constraintEqualToConstant:300];
+    preferredHeight.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [overlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [overlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -170,7 +357,8 @@
         [panel.centerXAnchor constraintEqualToAnchor:guide.centerXAnchor],
         [panel.centerYAnchor constraintEqualToAnchor:guide.centerYAnchor],
         [panel.widthAnchor constraintEqualToConstant:224],
-        [panel.heightAnchor constraintEqualToConstant:250]
+        preferredHeight,
+        [panel.heightAnchor constraintLessThanOrEqualToAnchor:guide.heightAnchor constant:-8]
     ]];
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, panel.arrangedSubviews.firstObject);
 }
@@ -183,7 +371,11 @@
 - (void)spChoose:(UIButton *)button {
     NSInteger choice = button.tag;
     [self spDismissMenu];
-    if (choice == 4) return;
+    if (choice == 5) return;
+    if (choice == 3) {
+        [self spShowModes];
+        return;
+    }
     if (choice == 2) {
         [self minimizeWindow];
         return;
@@ -197,6 +389,7 @@
         [self presentViewController:notice animated:YES completion:nil];
         return;
     }
+    if (choice != 4) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:self.title message:@"關閉這個 App？尚未儲存的內容可能遺失。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -228,7 +421,7 @@
     navigationBar.items = @[navigationItem];
     
     self.view.axis = UILayoutConstraintAxisVertical;
-    self.view.backgroundColor = UIColor.blackColor;
+    [self spUpdateHeaderColor];
     self.view.layer.cornerRadius = 0;
     self.view.layer.masksToBounds = YES;
 
@@ -260,11 +453,20 @@
     [self.view insertSubview:_appSceneVC.view atIndex:0];
     _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
     
-    [self updateVerticalConstraints];
+    // Hide chrome before computing the first inset. Leave the host and
+    // the dot full-screen, and clip the guest to its own smaller viewport.
+    self.navigationBar.hidden = YES;
+    self.navigationBar.alpha = 0;
+    _appSceneVC.view.clipsToBounds = YES;
+    self.spSceneTop = [_appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:[self spTopReserve]];
     [NSLayoutConstraint activateConstraints:@[
+        self.spSceneTop,
+        [_appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
+        [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.navigationBar.heightAnchor constraintEqualToConstant:0]
     ]];
+    [self updateVerticalConstraints];
     
     
 }
@@ -348,6 +550,8 @@
 }
 
 - (void)appSceneVCWillActivateScene:(AppSceneViewController *)vc {
+    self.spSentInsets = NO;
+    [self spScheduleWindowInsets];
     // Set up initial settings such as frame, safe area, etc
     [self appSceneVC:vc didUpdateFromSettings:vc.presenter.scene.settings.mutableCopy transitionContext:nil lifecycleActionType:0];
 }
@@ -364,7 +568,9 @@
         } else {
             [self updateWindowedFrameWithSettings:settings];
         }
-        CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height - [self spTopReserve] - (self.navigationBar.hidden ? 0 : self.navigationBar.frame.size.height/self.scaleRatio));
+        [self spRefreshInset];
+        CGFloat sceneHeight = MAX(1, self.view.bounds.size.height - self.spSceneTop.constant);
+        CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, sceneHeight);
         
         if(UIInterfaceOrientationIsLandscape(baseSettings.interfaceOrientation)) {
             settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
@@ -375,50 +581,29 @@
 }
 
 - (void)updateVerticalConstraints {
+    self.spSentInsets = NO;
+    [self spScheduleWindowInsets];
+    [self spRefreshInset];
     [self.view layoutIfNeeded];
-    [UIView animateWithDuration:0.3 animations:^{
-        BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        BOOL hideWindowBar = YES;
-        CGFloat navBarHeight = hideWindowBar ? 0 : 44;
-        CGFloat topReserve = [self spTopReserve];
-        self->_spAppliedTopReserve = topReserve;
-        self.navigationBar.alpha = hideWindowBar ? 0 : 1;
-        self.navigationBar.hidden = hideWindowBar;
-        
-        // Update safe area insets
-        if(self.isMaximized) {
-            self.appSceneVC.shouldSkipDebounceOnce = YES;
-            __weak typeof(self) weakSelf = self;
-            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-                [weakSelf updateMaximizedFrameWithSettings:settings];
-            }];
-        }
-        
-        [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
-        if(bottomWindowBar) {
-            self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:topReserve],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-navBarHeight],
-                [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
-            ];
-        } else {
-            self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:navBarHeight + topReserve],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-                [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
-            ];
-        }
-        [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
-
-        [self.view layoutIfNeeded];
+    if (!self.appSceneVC.contentView || !self.view.window || !self.isMaximized) return;
+    // Also refresh on return from PiP or on a menu toggle with unchanged bounds.
+    self.appSceneVC.shouldSkipDebounceOnce = YES;
+    __weak typeof(self) weakSelf = self;
+    [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
+        CGRect frame = settings.frame;
+        frame.origin = CGPointZero;
+        settings.frame = frame;
+        [weakSelf updateMaximizedSafeAreaWithSettings:settings];
     }];
 }
 
 - (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings {
+    if (SPUseWindowInsets(self.appSceneVC.view, settings)) return UIEdgeInsetsZero;
     BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
     UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
     if(self.navigationBar.hidden) {
-        if([self spTopReserve] > 0) safeAreaInsets.top = 0; // 頂部已由版面排除
+        // The host already consumes the top inset. Preserve both sides and the bottom.
+        if ([self spReservesTop]) safeAreaInsets.top = 0;
         settings.peripheryInsets = safeAreaInsets;
         safeAreaInsets = UIEdgeInsetsZero;
     } else if(bottomWindowBar) {
@@ -434,7 +619,8 @@
     // scale peripheryInsets to match the scale ratio
     settings.peripheryInsets = UIEdgeInsetsMake(settings.peripheryInsets.top/_scaleRatio, settings.peripheryInsets.left/_scaleRatio, settings.peripheryInsets.bottom/_scaleRatio, settings.peripheryInsets.right/_scaleRatio);
     if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
-        UIInterfaceOrientation currentOrientation = UIApp.statusBarOrientation;
+        UIInterfaceOrientation currentOrientation = settings.interfaceOrientation;
+        if (currentOrientation == UIInterfaceOrientationUnknown) currentOrientation = self.view.window.windowScene.interfaceOrientation;
         if(UIInterfaceOrientationIsLandscape(currentOrientation)) {
             safeAreaInsets.top = 0;
         }
@@ -449,8 +635,9 @@
 }
 
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, [self updateMaximizedSafeAreaWithSettings:settings]);
-    self.view.frame = maxFrame;
+    UIView *host = self.view.superview;
+    UIEdgeInsets margins = [self updateMaximizedSafeAreaWithSettings:settings];
+    if (host && !CGRectIsEmpty(host.bounds)) self.view.frame = UIEdgeInsetsInsetRect(host.bounds, margins);
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {

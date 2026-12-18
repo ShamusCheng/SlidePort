@@ -6,9 +6,44 @@
 //
 @import ObjectiveC;
 #import "utils.h"
+#import <objc/runtime.h>
 #import "UIKitPrivate+MultitaskSupport.h"
 
 static BOOL LCHasRemoteSheetProviderSelector;
+
+// SlidePort 2026-12-19. Mark the individual host, never the application
+// or its shared window. PiP and system sheets have different hosts.
+static char SPWindowInsetsKey;
+
+void SPEnableWindowInsets(UIView *host, BOOL enabled) {
+    if (!host) return;
+    objc_setAssociatedObject(host, &SPWindowInsetsKey, enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+BOOL SPUseWindowInsets(UIView *host, UIMutableApplicationSceneSettings *settings) {
+    if (!host || !settings || !objc_getAssociatedObject(host, &SPWindowInsetsKey)) return NO;
+    UIWindow *window = host.window;
+    if (!window || CGRectIsEmpty(window.bounds)) return NO;
+    // UIKit supplies oriented points, including Display Zoom. The guest has
+    // the exact window size at scale 1. Never rotate or scale these twice.
+    UIEdgeInsets edges = window.safeAreaInsets;
+    UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+    if (orientation == UIInterfaceOrientationUnknown) orientation = settings.interfaceOrientation;
+    if ([settings respondsToSelector:@selector(setPeripheryInsets:)]) settings.peripheryInsets = edges;
+    if (@available(iOS 19.0, *)) {
+        if ([settings respondsToSelector:@selector(setSafeAreaEdgeInsets:)]) settings.safeAreaEdgeInsets = edges;
+    }
+    if (orientation == UIInterfaceOrientationLandscapeLeft) {
+        if ([settings respondsToSelector:@selector(setSafeAreaInsetsLandscapeLeft:)]) settings.safeAreaInsetsLandscapeLeft = edges;
+    } else if (orientation == UIInterfaceOrientationLandscapeRight) {
+        if ([settings respondsToSelector:@selector(setSafeAreaInsetsLandscapeRight:)]) settings.safeAreaInsetsLandscapeRight = edges;
+    } else if (orientation == UIInterfaceOrientationPortraitUpsideDown) {
+        if ([settings respondsToSelector:@selector(setSafeAreaInsetsPortraitUpsideDown:)]) settings.safeAreaInsetsPortraitUpsideDown = edges;
+    } else {
+        settings.safeAreaInsetsPortrait = edges;
+    }
+    return YES;
+}
 
 UIEdgeInsets LCUIEdgeInsetsRotateToOrientation(UIEdgeInsets insets, UIInterfaceOrientation orientation) {
     switch(orientation) {
@@ -47,6 +82,7 @@ void hook_FBScene_performUpdateWithoutActivation(FBScene* self, SEL _cmd, void (
     _UISceneHostingView *view = controller.sceneView;
     id wrappedBlock = ^(UIMutableApplicationSceneSettings *settings, FBSSceneTransitionContext *context) {
         updateBlock(settings, context);
+        if (SPUseWindowInsets(view.superview, settings)) return;
         CGAffineTransform transform = view.transform;
         UIEdgeInsets orig = view.superview.safeAreaInsets;
         if(LCHasRemoteSheetProviderSelector && UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
