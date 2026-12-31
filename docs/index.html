@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Shamus Sign</title>
+  <link rel="stylesheet" href="./sign.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header class="brand"><span class="wordmark" aria-hidden="true">S</span><div><strong>Shamus Sign</strong><p>iPhone 安裝中心</p></div></header>
+    <section class="hero" aria-labelledby="install-title">
+      <div class="app-name">Shamus</div>
+      <h1 id="install-title">安裝到 iPhone</h1>
+      <p class="intro">透過 SideInstaller 在手機上使用自己的 Apple 帳號簽名。GitHub 只提供 IPA，不收集帳號或密碼。</p>
+      <div class="release" aria-live="polite">
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <div><strong id="release-status">正在查詢最新版本…</strong><p id="release-detail"></p></div>
+      </div>
+      <a id="install" class="primary" aria-disabled="true">使用 SideInstaller 安裝 <span aria-hidden="true">↗</span></a>
+      <a id="download" class="secondary" aria-disabled="true">下載 IPA（手動匯入）</a>
+      <p id="release-error" class="notice" hidden></p>
+    </section>
+    <section class="panel">
+      <h2>第一次使用</h2>
+      <ol class="steps">
+        <li><div><strong>安裝 SideInstaller</strong><p>使用官方 iOS 27 安裝教學，完成手機端配對。</p><a href="https://sideinstaller.net/install.html" rel="noreferrer">官方安裝教學 ↗</a></div></li>
+        <li><div><strong>開啟 Loopback VPN</strong><p>依官方指示連線 Wi-Fi、WireGuard 及開發者模式。</p></div></li>
+        <li><div><strong>回到這個頁面</strong><p>點擊上方安裝，於 SideInstaller 確認 IPA、App ID 和簽名操作。若是更新，請保留原 App。</p></div></li>
+      </ol>
+    </section>
+    <section class="panel">
+      <h2>安裝其他 IPA</h2>
+      <p>貼上你有權安裝且可公開下載的 HTTPS IPA 連結。</p>
+      <form id="custom-form">
+        <label for="ipa-url">IPA 網址</label>
+        <input type="url" inputmode="url" id="ipa-url" placeholder="https://example.com/app.ipa" required autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="primary" type="submit">交給 SideInstaller 安裝 <span aria-hidden="true">↗</span></button>
+      </form>
+      <p class="notice" id="custom-error" role="alert" hidden></p>
+      <p class="small">不要貼上帶有帳號、密碼或私人下載權杖的 URL。</p>
+    </section>
+    <section class="panel muted">
+      <h2>續簽與限制</h2>
+      <p>免費 Apple 帳號仍受七天效期、三個獨立 App 上限等限制。請於 SideInstaller 的 My Apps 查看並更新簽名。此網頁不處理 Apple 帳號、雙重驗證或簽名憑證。</p>
+      <p>Shamus Sign 是獨立安裝入口，使用 <a href="https://github.com/FrizzleM/SideInstaller" rel="noreferrer">SideInstaller（FrizzleM / Cyberfilo）</a> 作為手機端簽名引擎。</p>
+    </section>
+    <footer><a href="https://github.com/ShamusCheng/SlidePort/actions" rel="noreferrer">GitHub Actions</a><span>·</span><a href="https://github.com/ShamusCheng/SlidePort/releases" rel="noreferrer">版本紀錄</a></footer>
+  </main>
+</body>
+</html>
