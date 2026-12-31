@@ -1,0 +1,82 @@
+name: Shamus Sign — Build & Publish IPA
+on:
+  workflow_dispatch:
+    inputs:
+      publish_public:
+        description: "Publish unsigned Shamus IPA publicly (for mobile signing)"
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: shamus-sign-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build current Shamus source
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q SlidePort-source.zip
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          bash -x SlidePort/Build-SlidePort.command
+          mkdir -p output
+          cp SlidePort/SlidePort.ipa output/Shamus.ipa
+      - name: Validate package and exclude signing material
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -tq output/Shamus.ipa
+          python3 - <<'PY'
+          import zipfile, pathlib
+          with zipfile.ZipFile('output/Shamus.ipa') as archive:
+              names = [pathlib.PurePosixPath(n) for n in archive.namelist()]
+              if not any(len(p.parts) == 3 and p.parts[0] == 'Payload' and p.parts[1].endswith('.app') and p.name == 'Info.plist' for p in names):
+                  raise SystemExit('IPA missing main app Info.plist')
+              if any(p.suffix.lower() in {'.p12', '.pfx', '.mobileprovision', '.provisionprofile', '.key', '.pem'} for p in names):
+                  raise SystemExit('Private signing material or provisioning profile found; refusing upload.')
+          PY
+          (cd output && shasum -a 256 Shamus.ipa > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shamus-Sign-IPA
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    if: ${{ inputs.publish_public && github.ref == 'refs/heads/main' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shamus-Sign-IPA
+          path: output
+      - name: Publish unsigned package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd output
+          sha256sum -c SHA256SUMS.txt
+          TAG="shamus-sign-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" Shamus.ipa SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Shamus • $TAG" --prerelease --latest=false \
+            --notes "Unsigned Shamus build for on-device signing with SideInstaller. No Apple account credentials or provisioning profiles are published."
+          echo "Public unsigned IPA: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Shamus.ipa" >> "$GITHUB_STEP_SUMMARY"
